@@ -33,9 +33,9 @@ func (p powerControl) PowerStatus(ctx context.Context) (bool, error) {
 //
 // It starts a local web server hosting the embedded noVNC client and acts as the
 // RFB (VNC) server behind it. When credentials are present it connects to the
-// BMC, completes the IVTP handshake, decodes the ASPEED video stream into RGB
-// frames for noVNC, and forwards browser keyboard/mouse events back as USB HID
-// reports. Without credentials it serves an animated test pattern so the
+// BMC, completes the IVTP handshake, serves ASPEED or Raw video, and forwards
+// browser keyboard/mouse events back as USB HID reports.
+// Without credentials it serves an animated test pattern so the
 // noVNC↔RFB pipeline is still verifiable end-to-end.
 func RunCommand(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("kvm", flag.ContinueOnError)
@@ -46,11 +46,15 @@ func RunCommand(ctx context.Context, args []string) error {
 	listen := fs.String("listen", "127.0.0.1:6080", "local web server address")
 	noBrowser := fs.Bool("no-browser", false, "do not open a browser automatically")
 	persistent := fs.Bool("no-idle-shutdown", false, "keep the bridge alive when no browser is connected (server mode)")
+	video := fs.String("video", "auto", "video decoding: auto, client (requires WASM), or server (Raw RFB)")
 	tlsCert := fs.String("tls-cert", "", "TLS certificate file (serve HTTPS when set with -tls-key)")
 	tlsKey := fs.String("tls-key", "", "TLS private key file")
 	luciAuth := fs.Bool("luci-auth", false, "require a valid LuCI (ubus) session for every request")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *video != "auto" && *video != "client" && *video != "server" {
+		return fmt.Errorf("--video must be auto, client, or server")
 	}
 
 	cfg := webui.Config{TLSCert: *tlsCert, TLSKey: *tlsKey}
@@ -102,16 +106,19 @@ func RunCommand(ctx context.Context, args []string) error {
 		// connected (below).
 		vmCtl := newVMediaControl(creds.Host)
 		vmediaCtl = vmCtl
-		// Real BMC: a dynamic FrameSource fed by decoded video, and a HID Sink
-		// driving keyboard/mouse. Both are created up front so the BMC client's
-		// OnFrame and the sink are wired before Run starts.
-		const initW, initH = 1024, 768
-		fsrc := rfb.NewFrameSource(initW, initH)
+		cfg.BrowserDecode = *video != "server" && webui.BrowserDecoderBuilt()
+		if *video == "client" && !cfg.BrowserDecode {
+			return fmt.Errorf("--video=client requires WASM assets; run go generate ./internal/webui before building")
+		}
+		if *video == "auto" && !cfg.BrowserDecode {
+			log.Print("kvm: WASM decoder not built; serving Raw RFB")
+		}
+		bridge := newVideoBridge(1024, 768, cfg.BrowserDecode)
 		// The BMC connects asynchronously, so the real HID sink isn't available
 		// until then. A late-binding sink discards input until it is published,
 		// avoiding a data race on the pointer.
 		late := newLateSink()
-		src = fsrc
+		src = bridge
 		sink = late
 
 		opts := Options{Host: creds.Host, Port: *port, TLS: *useTLS, User: creds.User}
@@ -119,7 +126,7 @@ func RunCommand(ctx context.Context, args []string) error {
 		// viewer and released when the last one leaves, so an idle server
 		// holds no session on the card's tiny pool.
 		bmc := newBMCSession(ctx, func(bmcCtx context.Context) {
-			connectBMC(bmcCtx, opts, creds.Password, fsrc, late, vmCtl)
+			connectBMC(bmcCtx, opts, creds.Password, bridge, late, vmCtl)
 		})
 		defer bmc.release()
 		onConnect = bmc.connect
@@ -136,7 +143,7 @@ func RunCommand(ctx context.Context, args []string) error {
 	return webui.Serve(ctx, *listen, src, sink, !*noBrowser, onConnect, onDisconnect, control, vmediaCtl, cfg)
 }
 
-// connectBMC establishes the BMC session, wires decoded frames into fsrc and
+// connectBMC establishes the BMC session, wires video frames into the bridge and
 // builds the HID sink, publishing it through late for the RFB server. It also
 // publishes the live client to vmCtl so virtual media can reuse the web session.
 //
@@ -144,7 +151,7 @@ func RunCommand(ctx context.Context, args []string) error {
 // previous process that was killed without a graceful shutdown) can block new
 // ones for a while, so both a failed connect and a dropped session are retried
 // until ctx is cancelled rather than serving a dead frame source forever.
-func connectBMC(ctx context.Context, opts Options, password string, fsrc *rfb.FrameSource, late *lateSink, vmCtl *vmediaControl) {
+func connectBMC(ctx context.Context, opts Options, password string, bridge *videoBridge, late *lateSink, vmCtl *vmediaControl) {
 	for {
 		c, err := Connect(ctx, opts, password)
 		if err != nil {
@@ -162,16 +169,34 @@ func connectBMC(ctx context.Context, opts Options, password string, fsrc *rfb.Fr
 
 		sessionCtx, cancel := context.WithCancel(ctx)
 		hid := NewSink(sessionCtx, c, 1024, 768)
-		c.OnFrame = func(f *codec.Frame) {
-			fsrc.Update(f.W, f.H, f.Pix)
-			hid.SetFrameSize(f.W, f.H)
+		frames := 0
+		bridge.begin(cancel)
+		c.onFrame = func(frame []byte) {
+			frames++
+			w, h, err := codec.FrameSize(frame)
+			if err != nil {
+				if frames == 1 || frames%60 == 0 {
+					log.Printf("kvm: frame %d: %v", frames, err)
+				}
+				return
+			}
+			hid.SetFrameSize(w, h)
+			if err := bridge.publish(w, h, frame); err != nil && (frames == 1 || frames%60 == 0) {
+				log.Printf("kvm: frame %d, decode failed: %v", frames, err)
+			}
 		}
 		late.set(hid)
 
 		err = c.Run(sessionCtx)
+		restarting := sessionCtx.Err() != nil && ctx.Err() == nil
 		cancel()
+		bridge.finish()
 		late.set(rfb.NopSink())
 		vmCtl.setClient(nil)
+		if restarting {
+			log.Print("kvm: reopening BMC stream to synchronize video decoders")
+			continue
+		}
 		if err != nil && ctx.Err() == nil {
 			log.Printf("kvm: BMC session ended: %v", err)
 		}

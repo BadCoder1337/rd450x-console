@@ -5,6 +5,7 @@ Routerich AX3000 v1 (`aarch64_cortex-a53`), run from the project root:
 
 ```sh
 git submodule update --init
+go generate ./internal/webui
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 GOARM64=v8.0 go build -trimpath \
   -ldflags '-s -w -X main.version=0.8.0-openwrt' \
   -o bin/rd450x-console.openwrt ./cmd/rd450x-console

@@ -10,8 +10,6 @@ import (
 	"net"
 	"sync"
 	"time"
-
-	"rd450x-console/internal/kvm/codec"
 )
 
 const keepAliveInterval = 5 * time.Second
@@ -22,22 +20,19 @@ const keepAliveInterval = 5 * time.Second
 // exhausts memory before the codec can reject it.
 const maxFrameBytes = 8 << 20 // 8 MiB
 
-// FrameFunc is called with each fully decoded video frame.
-type FrameFunc func(f *codec.Frame)
-
 // Client speaks the BMC's IVTP KVM protocol over one TCP/TLS socket.
 type Client struct {
 	conn net.Conn
 	r    *bufio.Reader
 	wmu  sync.Mutex // serializes writes
-	dec  *codec.Decoder
 
 	webHost   string // for releasing the web session on close
 	webCookie string
 	webToken  string            // STOKEN, reused for virtual-media auth
 	webArgs   map[string]string // parsed jnlp args (vmedia ports, vmsecure)
 
-	OnFrame FrameFunc // optional; invoked on each decoded frame
+	// onFrame receives a reassembled ASPEED frame. The bytes are reused after it returns.
+	onFrame func([]byte)
 }
 
 // Options configure a KVM connection.
@@ -84,7 +79,6 @@ func Connect(ctx context.Context, opts Options, password string) (*Client, error
 	c := &Client{
 		conn:      conn,
 		r:         bufio.NewReaderSize(conn, 1<<16),
-		dec:       codec.New(),
 		webHost:   opts.Host,
 		webCookie: webcookie,
 		webToken:  token,
@@ -198,7 +192,6 @@ func (c *Client) Run(ctx context.Context) error {
 
 func (c *Client) readLoop() error {
 	var frame []byte
-	seq := 0
 	for {
 		h, err := readHeader(c.r)
 		if err != nil {
@@ -232,8 +225,9 @@ func (c *Client) readLoop() error {
 			}
 
 			if fragNum&0x8000 != 0 { // last fragment → frame complete
-				seq++
-				c.handleFrame(seq, frame)
+				if c.onFrame != nil {
+					c.onFrame(frame)
+				}
 				frame = frame[:0]
 			}
 
@@ -245,22 +239,6 @@ func (c *Client) readLoop() error {
 			}
 			// TODO(kvm): dispatch control messages (power, LED, encryption...).
 		}
-	}
-}
-
-func (c *Client) handleFrame(seq int, frame []byte) {
-	f, err := c.dec.Decode(frame)
-	if err != nil {
-		if seq == 1 || seq%60 == 0 {
-			log.Printf("kvm: frame %d, %d bytes (decode failed: %v)", seq, len(frame), err)
-		}
-		return
-	}
-	if seq == 1 || seq%120 == 0 {
-		log.Printf("kvm: decoded frame %d (%dx%d)", seq, f.W, f.H)
-	}
-	if c.OnFrame != nil {
-		c.OnFrame(f)
 	}
 }
 

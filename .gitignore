@@ -7,6 +7,7 @@ re/
 
 # go build output
 /bin/
+/internal/webui/assets/wasm/
 *.exe
 *.elf
 # transient capture/benchmark output

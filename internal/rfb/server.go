@@ -25,31 +25,42 @@ const (
 const encDesktopSize int32 = -223
 
 // Serve runs the RFB protocol on conn until ctx is cancelled or the connection
-// ends. src provides frames; sink receives input (may be nil).
-func Serve(ctx context.Context, conn net.Conn, src Source, sink Sink) error {
+// ends. onViewer marks the first framebuffer request, after encoding negotiation.
+func Serve(ctx context.Context, conn net.Conn, src Source, sink Sink, onViewer func()) error {
 	if sink == nil {
 		sink = NopSink()
 	}
 	r := bufio.NewReader(conn)
 	w := bufio.NewWriter(conn)
 
-	if err := handshake(r, w, src); err != nil {
+	f0 := src.Frame()
+	if err := handshake(r, w, f0); err != nil {
 		return err
 	}
 
 	// Track the dimensions last advertised to the client so we can emit a
 	// DesktopSize rect when the BMC switches resolution mid-session.
-	f0 := src.Frame()
 	lastW, lastH := f0.W, f0.H
 
 	// desktopSizeOK is set by the reader goroutine if the client advertised the
 	// DesktopSize pseudo-encoding; read by this goroutine.
 	var desktopSizeOK atomic.Bool
+	var aspeedOK atomic.Bool
 
 	// Reader goroutine: parse client messages, push update requests to reqc.
 	reqc := make(chan bool, 1) // value = incremental
 	errc := make(chan error, 1)
-	go readMessages(r, sink, reqc, errc, &desktopSizeOK)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		defer cancel()
+		readMessages(r, sink, reqc, errc, &desktopSizeOK, &aspeedOK)
+	}()
+
+	var nextASPEED func(context.Context) (ASPEEDBatch, error)
+	var changed <-chan struct{}
+	var previous *Frame
+	started := false
 
 	for {
 		select {
@@ -58,18 +69,59 @@ func Serve(ctx context.Context, conn net.Conn, src Source, sink Sink) error {
 		case err := <-errc:
 			return err
 		case incremental := <-reqc:
-			if incremental {
-				// Block until the framebuffer changes (or we're done), so we
-				// don't spin. noVNC won't request again until it's served.
+			if !started {
+				started = true
+				if video, ok := src.(VideoSource); ok {
+					var release func()
+					var err error
+					nextASPEED, release, err = video.OpenVideo(aspeedOK.Load() && desktopSizeOK.Load())
+					if err != nil {
+						return err
+					}
+					defer release()
+				}
+				if nextASPEED == nil {
+					if observable, ok := src.(interface {
+						Subscribe() (<-chan struct{}, func())
+					}); ok {
+						var unsubscribe func()
+						changed, unsubscribe = observable.Subscribe()
+						defer unsubscribe()
+					} else {
+						changed = src.Changed()
+					}
+				}
+				onViewer()
+			}
+			if nextASPEED != nil {
+				batch, err := nextASPEED(ctx)
+				if err != nil {
+					return err
+				}
+				if batch.W != lastW || batch.H != lastH {
+					if err := writeDesktopSize(w, batch.W, batch.H); err != nil {
+						return err
+					}
+					lastW, lastH = batch.W, batch.H
+				}
+				if err := writeASPEED(w, batch); err != nil {
+					return err
+				}
+				continue
+			}
+			f := src.Frame()
+			for incremental && f == previous {
+				// Check the frame identity as signals can be coalesced or already
+				// refer to the frame this viewer just received.
 				select {
 				case <-ctx.Done():
 					return ctx.Err()
 				case err := <-errc:
 					return err
-				case <-src.Changed():
+				case <-changed:
+					f = src.Frame()
 				}
 			}
-			f := src.Frame()
 			if (f.W != lastW || f.H != lastH) && desktopSizeOK.Load() {
 				if err := writeDesktopSize(w, f.W, f.H); err != nil {
 					return err
@@ -79,6 +131,7 @@ func Serve(ctx context.Context, conn net.Conn, src Source, sink Sink) error {
 			if err := writeFrame(w, f); err != nil {
 				return err
 			}
+			previous = f
 		}
 	}
 }
@@ -101,7 +154,7 @@ func writeDesktopSize(w *bufio.Writer, newW, newH int) error {
 	return err
 }
 
-func handshake(r *bufio.Reader, w *bufio.Writer, src Source) error {
+func handshake(r *bufio.Reader, w *bufio.Writer, first *Frame) error {
 	// ProtocolVersion
 	if _, err := w.WriteString("RFB 003.008\n"); err != nil {
 		return err
@@ -140,8 +193,7 @@ func handshake(r *bufio.Reader, w *bufio.Writer, src Source) error {
 	}
 
 	// ServerInit
-	f := src.Frame()
-	if err := writeServerInit(w, f.W, f.H, "RD450X KVM"); err != nil {
+	if err := writeServerInit(w, first.W, first.H, "RD450X KVM"); err != nil {
 		return err
 	}
 	return w.Flush()
@@ -200,7 +252,7 @@ func writeFrame(w *bufio.Writer, f *Frame) error {
 	return w.Flush()
 }
 
-func readMessages(r *bufio.Reader, sink Sink, reqc chan<- bool, errc chan<- error, desktopSizeOK *atomic.Bool) {
+func readMessages(r *bufio.Reader, sink Sink, reqc chan<- bool, errc chan<- error, desktopSizeOK, aspeedOK *atomic.Bool) {
 	for {
 		typ, err := r.ReadByte()
 		if err != nil {
@@ -221,19 +273,22 @@ func readMessages(r *bufio.Reader, sink Sink, reqc chan<- bool, errc chan<- erro
 				return
 			}
 			n := int(binary.BigEndian.Uint16(b[1:]))
-			// Read the encoding list so we can detect DesktopSize (-223).
-			// Pixel encodings are ignored — we always send Raw, which every
-			// client supports.
+			var desktopSize, aspeed bool
 			for i := 0; i < n; i++ {
 				var e [4]byte
 				if _, err := io.ReadFull(r, e[:]); err != nil {
 					errc <- err
 					return
 				}
-				if int32(binary.BigEndian.Uint32(e[:])) == encDesktopSize {
-					desktopSizeOK.Store(true)
+				switch int32(binary.BigEndian.Uint32(e[:])) {
+				case encDesktopSize:
+					desktopSize = true
+				case encASPEED:
+					aspeed = true
 				}
 			}
+			desktopSizeOK.Store(desktopSize)
+			aspeedOK.Store(aspeed)
 		case msgFramebufferUpdateRequest:
 			var b [9]byte
 			if _, err := io.ReadFull(r, b[:]); err != nil {

@@ -12,7 +12,8 @@ type FrameSource struct {
 	mu    sync.Mutex
 	frame *Frame
 
-	changed chan struct{}
+	changed  chan struct{}
+	watchers map[chan struct{}]struct{}
 }
 
 // NewFrameSource returns a FrameSource pre-filled with a w×h black placeholder.
@@ -36,11 +37,33 @@ func (s *FrameSource) Update(w, h int, pix []byte) {
 		return
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.frame = &Frame{W: w, H: h, Pix: pix}
-	s.mu.Unlock()
+	for observer := range s.watchers {
+		select {
+		case observer <- struct{}{}:
+		default: // The reader can fetch the latest frame after its pending signal.
+		}
+	}
 	select {
 	case s.changed <- struct{}{}:
 	default: // a signal is already pending; coalesce
+	}
+}
+
+// Subscribe gives each viewer its own coalescing update signal.
+func (s *FrameSource) Subscribe() (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	s.mu.Lock()
+	if s.watchers == nil {
+		s.watchers = make(map[chan struct{}]struct{})
+	}
+	s.watchers[ch] = struct{}{}
+	s.mu.Unlock()
+	return ch, func() {
+		s.mu.Lock()
+		delete(s.watchers, ch)
+		s.mu.Unlock()
 	}
 }
 

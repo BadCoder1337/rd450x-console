@@ -140,17 +140,31 @@ func (d *Decoder) Size() (w, h int) { return d.realWidth, d.realH }
 //
 // and then packs the 24-bit BGR decodeBuf into 32-bpp BGRX.
 func (d *Decoder) Decode(frame []byte) (*Frame, error) {
+	return d.decodeFrame(frame, 0)
+}
+
+// DecodeRGBA decodes an ASPEED frame into opaque pixels for browser rendering.
+func (d *Decoder) DecodeRGBA(frame []byte) (*Frame, error) {
+	return d.decodeFrame(frame, 255)
+}
+
+// Apply advances the decoder without making a copy of the framebuffer.
+func (d *Decoder) Apply(frame []byte) error {
 	h, compressed, err := parseFrameHeader(frame)
 	if err != nil {
+		return err
+	}
+	if err := h.checkResolution(); err != nil {
+		return err
+	}
+	d.decode(&h, makeIntArray(compressed))
+	return nil
+}
+
+func (d *Decoder) decodeFrame(frame []byte, alpha byte) (*Frame, error) {
+	if err := d.Apply(frame); err != nil {
 		return nil, err
 	}
-	if h.destX <= 0 || h.destY <= 0 || h.destX > maxResolution || h.destY > maxResolution {
-		return nil, fmt.Errorf("kvm/codec: bad resolution %dx%d", h.destX, h.destY)
-	}
-
-	recv := makeIntArray(compressed)
-	d.decode(&h, recv)
-
 	out := &Frame{W: d.realWidth, H: d.realH}
 	out.Pix = make([]byte, d.realWidth*d.realH*4)
 	// decodeBuf is 24-bit BGR (3 bytes/pixel, [B,G,R]); expand to RGBX so the
@@ -164,7 +178,7 @@ func (d *Decoder) Decode(frame []byte) (*Frame, error) {
 			out.Pix[di+0] = src[si+2] // R
 			out.Pix[di+1] = src[si+1] // G
 			out.Pix[di+2] = src[si+0] // B
-			out.Pix[di+3] = 0         // X
+			out.Pix[di+3] = alpha
 			di += 4
 		}
 	}
@@ -172,6 +186,22 @@ func (d *Decoder) Decode(frame []byte) (*Frame, error) {
 }
 
 const maxResolution = 1500 // Decoder.MAX_X/Y_RESOLUTION
+
+// FrameSize reads and validates the display dimensions without decoding tiles.
+func FrameSize(frame []byte) (w, h int, err error) {
+	header, _, err := parseFrameHeader(frame)
+	if err != nil {
+		return 0, 0, err
+	}
+	return header.destX, header.destY, header.checkResolution()
+}
+
+func (h *frameHeader) checkResolution() error {
+	if h.destX <= 0 || h.destY <= 0 || h.destX > maxResolution || h.destY > maxResolution {
+		return fmt.Errorf("kvm/codec: bad resolution %dx%d", h.destX, h.destY)
+	}
+	return nil
+}
 
 // makeIntArray ports SOCJVVideo.MakeIntArray: pad to a multiple of 4 bytes,
 // then pack little-endian into uint32 words.

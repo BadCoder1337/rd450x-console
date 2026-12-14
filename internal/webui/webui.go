@@ -2,9 +2,12 @@
 // the in-process RFB server.
 package webui
 
+//go:generate go run ../../scripts/build_wasm_go
+
 import (
 	"context"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log"
@@ -26,7 +29,7 @@ import (
 // followed by a reconnect) keep the bridge — and the BMC session — alive.
 const shutdownGrace = 5 * time.Second
 
-// novnc is a git submodule (novnc/noVNC, pinned to v1.5.0). Run
+// novnc is a git submodule (novnc/noVNC, pinned to v1.7.0). Run
 // `git submodule update --init` after cloning so these files exist at build
 // time. Plain `embed novnc` (not `all:`) skips the submodule's .git pointer
 // and .github/ — none of which are served at runtime.
@@ -39,8 +42,19 @@ var novncFiles embed.FS
 // submodule so it stays untouched and updatable. The toolbar is split into ES
 // modules under assets/js (entry: js/main.js); go:embed pulls the whole subtree.
 //
-//go:embed assets/inject.css assets/js
+//go:embed assets
 var assetFiles embed.FS
+
+//go:embed assets/video-import.html
+var videoImport string
+
+// BrowserDecoderBuilt reports whether the release's generated WASM assets
+// were available at build time.
+func BrowserDecoderBuilt() bool {
+	_, wasmErr := fs.Stat(assetFiles, "assets/wasm/decoder.wasm")
+	_, runtimeErr := fs.Stat(assetFiles, "assets/wasm/wasm_exec.js")
+	return wasmErr == nil && runtimeErr == nil
+}
 
 // injectSnippet is spliced in just before </body> of noVNC's vnc.html. It pulls
 // in our stylesheet and toolbar entry module without modifying the embedded
@@ -51,9 +65,10 @@ const injectSnippet = `<link rel="stylesheet" href="rd450x/inject.css">` +
 
 // Config carries optional HTTPS and authentication settings for the console.
 type Config struct {
-	Auth    func(http.Handler) http.Handler
-	TLSCert string
-	TLSKey  string
+	Auth          func(http.Handler) http.Handler
+	TLSCert       string
+	TLSKey        string
+	BrowserDecode bool
 }
 
 // Serve serves noVNC and its video and control WebSockets until ctx is cancelled.
@@ -87,7 +102,7 @@ func Serve(ctx context.Context, listen string, src rfb.Source, sink rfb.Sink, op
 	// Our toolbar extension assets, and the injected variant of vnc.html.
 	mux.Handle("/rd450x/", http.StripPrefix("/rd450x/", http.FileServer(http.FS(assets))))
 	mux.HandleFunc("/vnc.html", func(w http.ResponseWriter, r *http.Request) {
-		serveInjectedVNC(w, r, sub)
+		serveInjectedVNC(w, r, sub, cfg.BrowserDecode)
 	})
 	// Out-of-band control plane (power / virtual media), separate from the RFB
 	// video socket so a control action never stalls framebuffer updates.
@@ -113,24 +128,31 @@ func Serve(ctx context.Context, listen string, src rfb.Source, sink rfb.Sink, op
 		}
 		defer c.CloseNow()
 
-		// Session starting: cancel any pending idle-shutdown, and lazily
-		// establish the BMC session on the first viewer.
-		connMu.Lock()
-		if activeConn == 0 && onConnect != nil {
-			onConnect()
-		}
-		activeConn++
-		if graceTimer != nil {
-			graceTimer.Stop()
-			graceTimer = nil
-		}
-		connMu.Unlock()
-
 		connCtx := r.Context()
 		nc := websocket.NetConn(connCtx, c, websocket.MessageBinary)
-		log.Printf("webui: noVNC connected from %s", r.RemoteAddr)
-		if err := rfb.Serve(connCtx, nc, src, sink); err != nil {
-			log.Printf("webui: rfb session ended: %v", err)
+		viewing := false
+		onViewer := func() {
+			connMu.Lock()
+			defer connMu.Unlock()
+			if activeConn == 0 && onConnect != nil {
+				onConnect()
+			}
+			activeConn++
+			viewing = true
+			if graceTimer != nil {
+				graceTimer.Stop()
+				graceTimer = nil
+			}
+			log.Printf("webui: noVNC connected from %s", r.RemoteAddr)
+		}
+		if err := rfb.Serve(connCtx, nc, src, sink, onViewer); err != nil {
+			log.Printf("webui: RFB session ended: %v", err)
+			if errors.Is(err, rfb.ErrVideoHistory) {
+				_ = c.Close(websocket.StatusTryAgainLater, err.Error())
+			}
+		}
+		if !viewing {
+			return
 		}
 
 		// Session ended. If nothing reconnects within the grace period (i.e. the
@@ -198,13 +220,16 @@ func Serve(ctx context.Context, listen string, src rfb.Source, sink rfb.Sink, op
 
 // serveInjectedVNC serves noVNC's vnc.html with our toolbar extension spliced in
 // before </body>, leaving the embedded submodule untouched on disk.
-func serveInjectedVNC(w http.ResponseWriter, r *http.Request, sub fs.FS) {
+func serveInjectedVNC(w http.ResponseWriter, r *http.Request, sub fs.FS, browserDecode bool) {
 	b, err := fs.ReadFile(sub, "vnc.html")
 	if err != nil {
 		http.Error(w, "vnc.html not found", http.StatusInternalServerError)
 		return
 	}
 	html := strings.Replace(string(b), "</body>", injectSnippet, 1)
+	if browserDecode && r.URL.Query().Get("video") != "server" {
+		html = strings.Replace(html, "<head>", "<head>\n"+videoImport, 1)
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write([]byte(html))
 }

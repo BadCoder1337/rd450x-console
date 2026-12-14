@@ -49,16 +49,19 @@ git submodule update --init
 Build the single binary:
 
 ```sh
+go generate ./internal/webui
 go build -o bin/rd450x-console ./cmd/rd450x-console
 ```
 
 ```powershell
 # Windows
+go generate ./internal/webui
 go build -o bin\rd450x-console.exe .\cmd\rd450x-console
 ```
 
 Prebuilt binaries for Linux, macOS and Windows (amd64 + arm64) are attached to
-each [GitHub Release](../../releases).
+each [GitHub Release](../../releases). They include the browser decoder.
+You can skip `go generate` for a local build that only needs server decoding.
 
 ## Credentials
 
@@ -126,10 +129,19 @@ rd450x-console kvm --listen 0.0.0.0:6080 --no-browser
 ```
 
 Flags: `--host --user --port (7582) --tls (true) --listen (127.0.0.1:6080) --no-browser`.
-The binary acts as an RFB (VNC) server in the middle: it logs into the BMC web UI
-to mint a session token, completes the IVTP handshake, decodes the ASPEED video
-stream into RGB frames for noVNC, and forwards browser keyboard/mouse events back
-as USB HID reports. Clipboard text can be pasted into the console as keystrokes.
+The binary logs into the BMC web UI, bridges IVTP to RFB (VNC), and forwards
+browser keyboard/mouse events as USB HID reports. Clipboard text can be pasted
+into the console as keystrokes.
+
+| `--video` | Video decoding |
+|---|---|
+| `auto` (default) | Use browser WASM when the bundled noVNC advertises ASPEED; otherwise decode on the server and send Raw RFB. |
+| `client` | Require embedded WASM assets at startup. Clients that cannot negotiate ASPEED still receive Raw. |
+| `server` | Always decode on the server and send Raw RFB. |
+
+Add `video=server` to the console page query string to use Raw for just that
+tab. Browser decoding uses a Worker and `VideoFrame`, available in supported
+browsers over HTTPS or loopback HTTP.
 
 ## How SOL is wired on the RD450X
 
@@ -176,9 +188,9 @@ internal/sol/         SOL session, console event loop, escape handling, raw
                       terminal (ipmitool-style passthrough; decoupled receive/render/input)
 internal/kvm/         KVM client: IVTP transport, web-token auth, HID input
   codec/              ASPEED VQ + JPEG (DCT) + RC4 video decoder
-internal/rfb/         minimal RFB 3.8 server bridging decoded frames to noVNC
+internal/rfb/         RFB 3.8 server with Raw and negotiated ASPEED video
 internal/webui/       go:embed noVNC frontend + WebSocket bridge
-  novnc/              noVNC v1.5.0 — git submodule (novnc/noVNC)
+  novnc/              noVNC v1.7.0 — git submodule (novnc/noVNC)
 scripts/bench_sol_go/ SOL throughput benchmark
 scripts/bmc_reset_go/ BMC cold-reset helper
 ```
