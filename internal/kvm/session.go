@@ -81,9 +81,11 @@ func FetchLaunchArgs(ctx context.Context, host, user, password string) (map[stri
 	body, err = httpDo(ctx, hc, http.MethodGet, jnlpURL, nil,
 		map[string]string{"Cookie": "SessionCookie=" + cookie})
 	if err != nil {
+		Logout(host, cookie)
 		return nil, "", fmt.Errorf("launch jnlp: %w", err)
 	}
 	if strings.Contains(body, "session_expired") {
+		Logout(host, cookie)
 		return nil, "", fmt.Errorf("launch jnlp: BMC rejected the web session (session_expired) — " +
 			"likely too many stale web sessions on the card; wait for them to idle out or reduce concurrent logins")
 	}

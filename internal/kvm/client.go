@@ -75,7 +75,7 @@ func Connect(ctx context.Context, opts Options, password string) (*Client, error
 	sess := WebSession{Token: token, Cookie: webcookie}
 	log.Printf("kvm: web session established (token %d bytes)", len(token))
 
-	conn, err := dial(opts.Host, opts.Port, opts.TLS)
+	conn, err := dial(ctx, opts.Host, opts.Port, opts.TLS)
 	if err != nil {
 		Logout(opts.Host, webcookie)
 		return nil, fmt.Errorf("dial video port: %w", err)
@@ -96,6 +96,8 @@ func Connect(ctx context.Context, opts Options, password string) (*Client, error
 	// itself is unbounded by design — frames arrive continuously). Clear the
 	// deadline once validated so the steady video stream is not time-limited.
 	conn.SetDeadline(time.Now().Add(dialTimeout))
+	stopHandshake := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stopHandshake()
 	if err := c.handshake(sess, opts.User); err != nil {
 		conn.Close()
 		Logout(opts.Host, webcookie)
@@ -180,18 +182,18 @@ func (c *Client) handshake(sess WebSession, user string) error {
 // Run drives the read loop and a keep-alive ticker until ctx is cancelled or the
 // socket fails.
 func (c *Client) Run(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	go c.keepAlive(ctx)
 	defer c.Close()
 
-	errc := make(chan error, 1)
-	go func() { errc <- c.readLoop() }()
-
-	select {
-	case <-ctx.Done():
+	stop := context.AfterFunc(ctx, func() { c.conn.Close() })
+	defer stop()
+	err := c.readLoop()
+	if ctx.Err() != nil {
 		return ctx.Err()
-	case err := <-errc:
-		return err
 	}
+	return err
 }
 
 func (c *Client) readLoop() error {

@@ -1,0 +1,8 @@
+config server
+	option name 'RD450X'
+	option host '192.168.1.90'
+	option user ''
+	option password ''
+	option kvm_port '7582'
+	option tls '1'
+	option web_port '6443'

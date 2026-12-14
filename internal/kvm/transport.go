@@ -1,6 +1,7 @@
 package kvm
 
 import (
+	"context"
 	"crypto/tls"
 	"net"
 	"strconv"
@@ -13,14 +14,18 @@ const dialTimeout = 15 * time.Second
 // connection is TLS-wrapped; the BMC presents a self-signed cert and old TLS, so
 // verification is disabled and a low MinVersion is allowed (matching JViewer's
 // trust-all SSLContext).
-func dial(host string, port int, useTLS bool) (net.Conn, error) {
+func dial(ctx context.Context, host string, port int, useTLS bool) (net.Conn, error) {
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	d := &net.Dialer{Timeout: dialTimeout}
 	if !useTLS {
-		return d.Dial("tcp", addr)
+		return d.DialContext(ctx, "tcp", addr)
 	}
-	return tls.DialWithDialer(d, "tcp", addr, &tls.Config{
-		InsecureSkipVerify: true, //nolint:gosec // BMC self-signed cert, matches JViewer
-		MinVersion:         tls.VersionTLS10,
-	})
+	td := &tls.Dialer{
+		NetDialer: d,
+		Config: &tls.Config{
+			InsecureSkipVerify: true, //nolint:gosec // BMC self-signed cert, matches JViewer
+			MinVersion:         tls.VersionTLS10,
+		},
+	}
+	return td.DialContext(ctx, "tcp", addr)
 }

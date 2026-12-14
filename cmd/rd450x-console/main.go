@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"syscall"
 
 	"rd450x-console/internal/config"
 	"rd450x-console/internal/kvm"
@@ -47,7 +48,10 @@ func main() {
 	// Load .env (if present) into the environment without ever printing it.
 	config.LoadDotEnv(".env")
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	// Catch both SIGINT (Ctrl-C) and SIGTERM (procd stop) so a service stop
+	// tears the bridge down gracefully and releases the BMC video session —
+	// the card's session pool is tiny, and an orphaned session blocks new ones.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	var err error

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"os/exec"
 	"runtime"
@@ -48,18 +49,22 @@ var assetFiles embed.FS
 const injectSnippet = `<link rel="stylesheet" href="rd450x/inject.css">` +
 	`<script type="module" src="rd450x/js/main.js"></script>` + "\n</body>"
 
-// Serve starts the web server on listen, serving noVNC and a /websockify RFB
-// endpoint backed by src/sink. It blocks until ctx is cancelled.
-//
-// onDisconnect, if non-nil, is invoked once a connected noVNC session ends
-// (the browser tab is closed or navigates away). The caller uses it to tear the
-// whole bridge down — cancelling ctx so the BMC client closes and releases its
-// web session — instead of leaving an orphaned video/web session on the card.
-//
-// control, if non-nil, backs the power actions on the /control WebSocket; vmedia,
-// if non-nil, backs virtual-media attach/detach on the same socket. A nil handler
-// disables its respective actions (e.g. the test-pattern mode with no credentials).
-func Serve(ctx context.Context, listen string, src rfb.Source, sink rfb.Sink, openBrowser bool, onDisconnect func(), control ControlHandler, vmedia VMediaController) error {
+// Config carries optional HTTPS and authentication settings for the console.
+type Config struct {
+	Auth    func(http.Handler) http.Handler
+	TLSCert string
+	TLSKey  string
+}
+
+// Serve serves noVNC and its video and control WebSockets until ctx is cancelled.
+// onConnect runs when the first viewer arrives. onDisconnect runs after the
+// last viewer leaves and the reload grace period expires.
+func Serve(ctx context.Context, listen string, src rfb.Source, sink rfb.Sink, openBrowser bool, onConnect func(), onDisconnect func(), control ControlHandler, vmedia VMediaController, cfg Config) error {
+	useTLS := cfg.TLSCert != "" && cfg.TLSKey != ""
+	if !useTLS && (cfg.Auth != nil || cfg.TLSCert != "" || cfg.TLSKey != "") {
+		return fmt.Errorf("HTTPS requires both --tls-cert and --tls-key")
+	}
+
 	sub, err := fs.Sub(novncFiles, "novnc")
 	if err != nil {
 		return err
@@ -87,7 +92,7 @@ func Serve(ctx context.Context, listen string, src rfb.Source, sink rfb.Sink, op
 	// Out-of-band control plane (power / virtual media), separate from the RFB
 	// video socket so a control action never stalls framebuffer updates.
 	mux.HandleFunc("/control", func(w http.ResponseWriter, r *http.Request) {
-		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		c, err := websocket.Accept(w, r, nil)
 		if err != nil {
 			log.Printf("webui: control ws accept: %v", err)
 			return
@@ -100,8 +105,7 @@ func Serve(ctx context.Context, listen string, src rfb.Source, sink rfb.Sink, op
 	})
 	mux.HandleFunc("/websockify", func(w http.ResponseWriter, r *http.Request) {
 		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-			InsecureSkipVerify: true, // localhost only
-			Subprotocols:       []string{"binary"},
+			Subprotocols: []string{"binary"},
 		})
 		if err != nil {
 			log.Printf("webui: ws accept: %v", err)
@@ -109,8 +113,12 @@ func Serve(ctx context.Context, listen string, src rfb.Source, sink rfb.Sink, op
 		}
 		defer c.CloseNow()
 
-		// Session starting: cancel any pending idle-shutdown.
+		// Session starting: cancel any pending idle-shutdown, and lazily
+		// establish the BMC session on the first viewer.
 		connMu.Lock()
+		if activeConn == 0 && onConnect != nil {
+			onConnect()
+		}
 		activeConn++
 		if graceTimer != nil {
 			graceTimer.Stop()
@@ -128,26 +136,33 @@ func Serve(ctx context.Context, listen string, src rfb.Source, sink rfb.Sink, op
 		// Session ended. If nothing reconnects within the grace period (i.e. the
 		// tab was closed, not reloaded), tear the bridge down so we don't leak
 		// the BMC video/web session (the card's session pool is tiny).
-		if onDisconnect == nil {
-			return
-		}
 		connMu.Lock()
 		activeConn--
-		if activeConn == 0 {
-			graceTimer = time.AfterFunc(shutdownGrace, func() {
+		if activeConn == 0 && onDisconnect != nil && ctx.Err() == nil {
+			var timer *time.Timer
+			timer = time.AfterFunc(shutdownGrace, func() {
 				connMu.Lock()
-				idle := activeConn == 0
-				connMu.Unlock()
-				if idle {
-					log.Printf("webui: noVNC idle for %s — shutting down bridge and releasing BMC session", shutdownGrace)
+				defer connMu.Unlock()
+				if graceTimer == timer && ctx.Err() == nil {
+					graceTimer = nil
+					log.Printf("webui: noVNC idle for %s — releasing BMC session", shutdownGrace)
 					onDisconnect()
 				}
 			})
+			graceTimer = timer
 		}
 		connMu.Unlock()
 	})
 
-	srv := &http.Server{Addr: listen, Handler: mux}
+	var handler http.Handler = mux
+	if cfg.Auth != nil {
+		handler = cfg.Auth(mux)
+	}
+	srv := &http.Server{
+		Addr:        listen,
+		Handler:     handler,
+		BaseContext: func(net.Listener) context.Context { return ctx },
+	}
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -159,14 +174,24 @@ func Serve(ctx context.Context, listen string, src rfb.Source, sink rfb.Sink, op
 	// pixel-perfect output. Scaling to fit (resize=scale) blurs with bilinear or,
 	// with nearest-neighbour, unevenly thickens pixel-font strokes at the
 	// fractional zoom factor — so we keep it off.
-	url := fmt.Sprintf("http://%s/vnc.html?autoconnect=true&path=websockify&resize=off", listen)
+	scheme := "http"
+	if useTLS {
+		scheme = "https"
+	}
+	url := fmt.Sprintf("%s://%s/vnc.html?autoconnect=true&path=websockify&resize=off", scheme, listen)
 	log.Printf("webui: open %s", url)
 	if openBrowser {
 		go openURL(url)
 	}
 
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		return err
+	var serveErr error
+	if useTLS {
+		serveErr = srv.ListenAndServeTLS(cfg.TLSCert, cfg.TLSKey)
+	} else {
+		serveErr = srv.ListenAndServe()
+	}
+	if serveErr != nil && serveErr != http.ErrServerClosed {
+		return serveErr
 	}
 	return nil
 }

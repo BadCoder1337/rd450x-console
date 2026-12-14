@@ -1,0 +1,11 @@
+{
+	"luci-app-rd450x": {
+		"description": "Configure BMC profiles and use the KVM console",
+		"read": {
+			"uci": ["rd450x"]
+		},
+		"write": {
+			"uci": ["rd450x"]
+		}
+	}
+}
