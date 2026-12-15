@@ -1,0 +1,41 @@
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "RD450X Console"
+msgstr "Κονσόλα RD450X"
+
+msgid "Lenovo RD450X BMC console profiles."
+msgstr "Προφίλ κονσόλας BMC του Lenovo RD450X."
+
+msgid "Servers"
+msgstr "Διακομιστές"
+
+msgid "Name"
+msgstr "Όνομα"
+
+msgid "Enabled"
+msgstr "Ενεργοποιημένο"
+
+msgid "BMC host"
+msgstr "Κεντρικός υπολογιστής BMC"
+
+msgid "User"
+msgstr "Χρήστης"
+
+msgid "Password"
+msgstr "Κωδικός πρόσβασης"
+
+msgid "KVM port"
+msgstr "Θύρα KVM"
+
+msgid "Console port (HTTPS)"
+msgstr "Θύρα κονσόλας (HTTPS)"
+
+msgid "Console"
+msgstr "Κονσόλα"
+
+msgid "Launch"
+msgstr "Εκκίνηση"
+
+msgid "Assign a distinct console port to each enabled profile."
+msgstr "Αναθέστε ξεχωριστή θύρα κονσόλας σε κάθε ενεργοποιημένο προφίλ."

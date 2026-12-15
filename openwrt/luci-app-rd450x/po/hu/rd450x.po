@@ -1,0 +1,41 @@
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "RD450X Console"
+msgstr "RD450X konzol"
+
+msgid "Lenovo RD450X BMC console profiles."
+msgstr "A Lenovo RD450X BMC-konzol profiljai."
+
+msgid "Servers"
+msgstr "Szerverek"
+
+msgid "Name"
+msgstr "Név"
+
+msgid "Enabled"
+msgstr "Engedélyezve"
+
+msgid "BMC host"
+msgstr "BMC-gazdagép"
+
+msgid "User"
+msgstr "Felhasználó"
+
+msgid "Password"
+msgstr "Jelszó"
+
+msgid "KVM port"
+msgstr "KVM-port"
+
+msgid "Console port (HTTPS)"
+msgstr "Konzolport (HTTPS)"
+
+msgid "Console"
+msgstr "Konzol"
+
+msgid "Launch"
+msgstr "Indítás"
+
+msgid "Assign a distinct console port to each enabled profile."
+msgstr "Rendeljen külön konzolportot minden engedélyezett profilhoz."

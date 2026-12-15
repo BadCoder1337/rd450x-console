@@ -21,6 +21,7 @@
 // small toolbar panel (persisted in localStorage).
 
 import RFB from "../../core/rfb.js";
+import _ from "../../app/localization.js";
 import { mkButton, mkPanel, mkHeading } from "./dom.js";
 import { register } from "./panel.js";
 
@@ -130,12 +131,12 @@ function patchRFB() {
 export function build(container, before) {
   const btn = mkButton(
     "rd450x_keyboard_button",
-    "Keyboard layout",
+    _("Keyboard layout"),
     KEYBOARD_SVG,
   );
   const p = mkPanel("rd450x_keyboard");
 
-  p.panel.appendChild(mkHeading(KEYBOARD_SVG, "Keyboard"));
+  p.panel.appendChild(mkHeading(KEYBOARD_SVG, _("Keyboard")));
 
   const row = document.createElement("label");
   row.className = "rd450x_kbd_row";
@@ -149,14 +150,15 @@ export function build(container, before) {
   });
   row.appendChild(cb);
   row.appendChild(
-    document.createTextNode(" Pass physical keys to host (international layouts)"),
+    document.createTextNode(" " + _("Pass physical keys to host")),
   );
   p.panel.appendChild(row);
 
   const hint = document.createElement("div");
   hint.className = "rd450x_kbd_hint";
-  hint.textContent =
-    "Sends each key's physical position; the host's own keyboard layout decides the character. Turn off to use the client layout (US scancodes).";
+  hint.textContent = _(
+    "Sends physical key positions so the host's own layout applies. Disable to use the client layout (US).",
+  );
   p.panel.appendChild(hint);
 
   container.insertBefore(btn, before);

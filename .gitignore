@@ -15,3 +15,10 @@ re/
 bios
 .DS_Store
 __pycache__
+
+# router Lua package: generated static assets (noVNC + JS staged by CI)
+/router/rd450x-bridge/www/
+/router/rd450x-bridge/locale/
+# local .apk/.ipk build outputs
+*.apk
+*.ipk

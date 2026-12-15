@@ -1,0 +1,41 @@
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "RD450X Console"
+msgstr "RD450X Konsolu"
+
+msgid "Lenovo RD450X BMC console profiles."
+msgstr "Lenovo RD450X BMC konsol profilleri."
+
+msgid "Servers"
+msgstr "Sunucular"
+
+msgid "Name"
+msgstr "Ad"
+
+msgid "Enabled"
+msgstr "Etkin"
+
+msgid "BMC host"
+msgstr "BMC ana makinesi"
+
+msgid "User"
+msgstr "Kullanıcı"
+
+msgid "Password"
+msgstr "Parola"
+
+msgid "KVM port"
+msgstr "KVM bağlantı noktası"
+
+msgid "Console port (HTTPS)"
+msgstr "Konsol bağlantı noktası (HTTPS)"
+
+msgid "Console"
+msgstr "Konsol"
+
+msgid "Launch"
+msgstr "Başlat"
+
+msgid "Assign a distinct console port to each enabled profile."
+msgstr "Etkinleştirilen her profile ayrı bir konsol bağlantı noktası atayın."

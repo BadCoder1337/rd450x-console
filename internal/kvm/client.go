@@ -35,6 +35,12 @@ type Client struct {
 	onFrame func([]byte)
 }
 
+// SetRawFrames installs a callback invoked with each reassembled ASPEED frame
+// (86-byte header + compressed tile data) before decoding. The bytes are reused
+// after the callback returns; copy them if they must outlive it. Used for
+// capture/benchmark tooling.
+func (c *Client) SetRawFrames(fn func([]byte)) { c.onFrame = fn }
+
 // Options configure a KVM connection.
 type Options struct {
 	Host string

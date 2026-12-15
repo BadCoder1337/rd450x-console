@@ -108,10 +108,10 @@ func RunCommand(ctx context.Context, args []string) error {
 		vmediaCtl = vmCtl
 		cfg.BrowserDecode = *video != "server" && webui.BrowserDecoderBuilt()
 		if *video == "client" && !cfg.BrowserDecode {
-			return fmt.Errorf("--video=client requires WASM assets; run go generate ./internal/webui before building")
+			return fmt.Errorf("--video=client requires the browser decoder (internal/webui/assets/js/aspeed.js)")
 		}
 		if *video == "auto" && !cfg.BrowserDecode {
-			log.Print("kvm: WASM decoder not built; serving Raw RFB")
+			log.Print("kvm: browser decoder not built; serving Raw RFB")
 		}
 		bridge := newVideoBridge(1024, 768, cfg.BrowserDecode)
 		// The BMC connects asynchronously, so the real HID sink isn't available

@@ -15,15 +15,27 @@
 // Power and Virtual Media ride the out-of-band /control WebSocket, never the RFB
 // video socket, so a control command can't stall the framebuffer.
 
+import _, { l10n } from "../../app/localization.js";
 import { installOutsideClose } from "./panel.js";
 import { connect } from "./control-socket.js";
 import * as power from "./power.js";
 import * as vmedia from "./vmedia.js";
 import * as keyboard from "./keyboard.js";
 
-function init() {
+async function init() {
   const bar = document.getElementById("noVNC_control_bar");
   if (!bar) return; // not the console page
+
+  // noVNC's UI.start() loads the translation dictionary asynchronously; wait for
+  // it (a no-op for English) so the toolbar renders localized on first paint
+  // instead of flashing English and never re-translating.
+  if (l10n.language !== "en") {
+    try {
+      await l10n.setup([l10n.language], "app/locale/");
+    } catch {
+      /* fall back to English labels */
+    }
+  }
 
   // The control-bar buttons live inside an inner scroll container, not the bar
   // itself. Insert ours next to the settings button, in that same parent.

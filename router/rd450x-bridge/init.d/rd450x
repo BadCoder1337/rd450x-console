@@ -1,0 +1,111 @@
+#!/bin/sh /etc/rc.common
+
+START=90
+USE_PROCD=1
+PROG=/usr/bin/rd450x-bridge
+
+CERT=""
+KEY=""
+
+# Reuse the same TLS certificate the router's web UI (uhttpd) uses, so the
+# console is served over HTTPS with a certificate the browser already trusts
+# (e.g. an ACME domain cert). luasec loads PEM only, so a DER cert (uhttpd's
+# default self-signed) is rejected here and falls through to the stub.
+load_uhttpd_tls() {
+	local cert key
+	config_load uhttpd
+	config_get cert main cert
+	config_get key main key
+	[ -n "$cert" ] && [ -n "$key" ] || return 1
+	[ -s "$cert" ] && [ -s "$key" ] || return 1
+	grep -q -- "-----BEGIN CERTIFICATE-----" "$cert" || return 1
+	CERT="$cert"
+	KEY="$key"
+}
+
+# ensure_stub_tls provides a self-signed PEM certificate when uhttpd has none,
+# so the console still runs over HTTPS (the browser shows a one-time warning).
+# It mirrors uhttpd's keygen but writes PEM, which luasec accepts.
+ensure_stub_tls() {
+	[ -s "$CERT" ] && [ -s "$KEY" ] && return 0
+	CERT="/etc/rd450x.crt"
+	KEY="/etc/rd450x.key"
+	[ -s "$CERT" ] && [ -s "$KEY" ] && return 0
+
+	[ -x /usr/bin/openssl ] || {
+		logger -t rd450x "no uhttpd certificate and no openssl to generate a stub"
+		return 1
+	}
+	local tmpcert="$CERT.new" tmpkey="$KEY.new"
+	rm -f "$tmpcert" "$tmpkey"
+	openssl req -x509 -sha256 -days 3970 -newkey rsa:2048 -nodes \
+		-keyout "$tmpkey" -out "$tmpcert" \
+		-subj /C=ZZ/ST=Somewhere/L=Unknown/O=RD450X/CN=rd450x \
+		-addext extendedKeyUsage=serverAuth \
+		-addext subjectAltName=DNS:rd450x 2>/dev/null \
+		|| { rm -f "$tmpcert" "$tmpkey"; return 1; }
+	[ -s "$tmpcert" ] && [ -s "$tmpkey" ] || { rm -f "$tmpcert" "$tmpkey"; return 1; }
+	chmod 600 "$tmpkey"
+	mv "$tmpcert" "$CERT"
+	mv "$tmpkey" "$KEY"
+}
+
+start_instance() {
+	local cfg="$1"
+	local enabled host user password kvm_port web_port
+
+	config_get_bool enabled "$cfg" enabled 1
+	[ "$enabled" = "1" ] || return 0
+
+	config_get host "$cfg" host
+	config_get user "$cfg" user
+	config_get password "$cfg" password
+	config_get kvm_port "$cfg" kvm_port 7582
+	config_get web_port "$cfg" web_port 6443
+
+	[ -n "$host" ] && [ -n "$user" ] && [ -n "$password" ] || return 0
+
+	procd_open_instance "server_$cfg"
+	procd_set_param command "$PROG" \
+		--host "$host" --user "$user" --port "$kvm_port" \
+		--listen "0.0.0.0:$web_port" --docroot /usr/share/rd450x/www \
+		--tls-cert "$CERT" --tls-key "$KEY"
+	procd_set_param env IPMI_PASSWORD="$password"
+	procd_set_param term_timeout 15
+	procd_set_param respawn 3600 5 5
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+# ensure_auth_secret generates the shared console-auth signing key on first
+# boot, with 0600 perms. LuCI signs launch tickets with it; the bridge verifies
+# them (and mints session cookies) with the same key.
+ensure_auth_secret() {
+	local f=/etc/rd450x/auth.secret
+	[ -s "$f" ] && return 0
+	mkdir -p /etc/rd450x
+	local tmp="$f.tmp.$$"
+	head -c 32 /dev/urandom | hexdump -ve '1/1 "%02x"' > "$tmp"
+	chmod 600 "$tmp"
+	mv "$tmp" "$f"
+}
+
+start_service() {
+	load_uhttpd_tls || ensure_stub_tls || {
+		logger -t rd450x "no TLS certificate available; console disabled"
+		return 1
+	}
+	ensure_auth_secret
+	config_load rd450x
+	config_foreach start_instance server
+}
+
+reload_service() {
+	stop
+	start
+}
+
+service_triggers() {
+	procd_add_reload_trigger "rd450x"
+}

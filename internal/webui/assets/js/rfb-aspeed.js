@@ -13,14 +13,13 @@ RFB.messages.clientEncodings = function (socket, encodings) {
 };
 
 function startWorker() {
-    if (typeof Worker === "undefined" || typeof WebAssembly === "undefined" ||
-        typeof VideoFrame === "undefined") {
+    if (typeof Worker === "undefined" || typeof VideoFrame === "undefined") {
         return null;
     }
     return new Promise(resolve => {
         let worker;
         try {
-            worker = new Worker(new URL("./aspeed-worker.js", import.meta.url));
+            worker = new Worker(new URL("./aspeed-worker.js", import.meta.url), { type: "module" });
         } catch (error) {
             console.warn("ASPEED worker unavailable", error);
             resolve(null);

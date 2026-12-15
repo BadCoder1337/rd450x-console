@@ -1,0 +1,58 @@
+#!/usr/bin/lua
+-- rd450x-bridge — launcher for the Lua KVM console bridge.
+--
+-- Reads the BMC profile from command-line flags and the password from the
+-- IPMI_PASSWORD environment variable (set by procd from the UCI config, so the
+-- password never appears in the process command line). Serves noVNC + the JS
+-- decoder as static files and bridges the BMC video/input over WebSocket.
+
+-- Installed module root (the OpenWrt default LUA_PATH also covers this).
+package.path = package.path .. ";/usr/lib/lua/?.lua"
+
+local cfg = {
+  listen  = "127.0.0.1:6080",
+  port    = 7582,
+  docroot = "/usr/share/rd450x/www",
+}
+
+local usage = [[usage: rd450x-bridge [--host H] [--user U] [--port P]
+                [--listen ADDR:PORT] [--docroot DIR] [--tls-cert F] [--tls-key F]
+                [--auth-secret F] [--no-auth]
+
+  The BMC password is taken from the IPMI_PASSWORD environment variable.
+  Console access is authenticated by default via a signed launch ticket and a
+  session cookie keyed by the secret at --auth-secret (default
+  /etc/rd450x/auth.secret). Pass --no-auth to serve the console open (local
+  test-pattern runs only).
+]]
+
+local args = { ... }
+local i = 1
+while i <= #args do
+  local k = args[i]
+  local v = args[i + 1]
+  if k == "--host" then cfg.host = v
+  elseif k == "--user" then cfg.user = v
+  elseif k == "--port" then cfg.port = tonumber(v)
+  elseif k == "--listen" then cfg.listen = v
+  elseif k == "--docroot" then cfg.docroot = v
+  elseif k == "--tls-cert" then cfg.tlsCert = v
+  elseif k == "--tls-key" then cfg.tlsKey = v
+  elseif k == "--auth-secret" then cfg.authSecretPath = v
+  elseif k == "--no-auth" then cfg.noAuth = true
+  elseif k == "--help" or k == "-h" then
+    io.stderr:write(usage)
+    os.exit(0)
+  end
+  i = i + 2
+end
+
+cfg.password = os.getenv("IPMI_PASSWORD")
+
+if cfg.host and cfg.user and not cfg.password then
+  io.stderr:write("rd450x-bridge: IPMI_PASSWORD not set\n")
+  os.exit(1)
+end
+
+local bridge = require "rd450x.bridge"
+bridge.run(cfg)

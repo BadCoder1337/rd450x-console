@@ -26,7 +26,7 @@ end
 local m, s
 
 m = Map("rd450x", translate("RD450X Console"),
-	translate("Lenovo RD450X BMC console profiles. Log into LuCI first, then launch a console."))
+	translate("Lenovo RD450X BMC console profiles."))
 
 s = m:section(TypedSection, "server", translate("Servers"))
 s.anonymous = true
@@ -34,12 +34,12 @@ s.addremove = true
 s.template = "cbi/tblsection"
 
 s:option(Value, "name", translate("Name"))
+s:option(Flag, "enabled", translate("Enabled")).default = "1"
 s:option(Value, "host", translate("BMC host")).datatype = "host"
 s:option(Value, "user", translate("User"))
 local pw = s:option(Value, "password", translate("Password"))
 pw.password = true
 s:option(Value, "kvm_port", translate("KVM port")).datatype = "port"
-s:option(Flag, "tls", translate("BMC video TLS")).default = "1"
 s:option(Value, "web_port", translate("Console port (HTTPS)")).datatype = "port"
 s:option(Launch, "_launch", translate("Console"))
 

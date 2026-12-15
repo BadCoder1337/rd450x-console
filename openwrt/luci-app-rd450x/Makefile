@@ -8,7 +8,7 @@ PKG_LICENSE:=MIT
 PKG_MAINTAINER:=Anton Musin <anton@musin.dev>
 
 LUCI_TITLE:=RD450X Console (BMC profiles)
-LUCI_DEPENDS:=+luci-compat +rpcd +ubus +rd450x-console
+LUCI_DEPENDS:=+luci-compat +rpcd +ubus +rd450x-bridge
 LUCI_PKGARCH:=all
 
 define Package/luci-app-rd450x/conffiles

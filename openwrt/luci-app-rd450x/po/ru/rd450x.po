@@ -1,0 +1,41 @@
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "RD450X Console"
+msgstr "Консоль RD450X"
+
+msgid "Lenovo RD450X BMC console profiles."
+msgstr "Профили BMC-консоли Lenovo RD450X."
+
+msgid "Servers"
+msgstr "Серверы"
+
+msgid "Name"
+msgstr "Имя"
+
+msgid "Enabled"
+msgstr "Включено"
+
+msgid "BMC host"
+msgstr "Хост BMC"
+
+msgid "User"
+msgstr "Пользователь"
+
+msgid "Password"
+msgstr "Пароль"
+
+msgid "KVM port"
+msgstr "Порт KVM"
+
+msgid "Console port (HTTPS)"
+msgstr "Порт консоли (HTTPS)"
+
+msgid "Console"
+msgstr "Консоль"
+
+msgid "Launch"
+msgstr "Запустить"
+
+msgid "Assign a distinct console port to each enabled profile."
+msgstr "Назначьте каждому включённому профилю отдельный порт консоли."

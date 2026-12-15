@@ -1,0 +1,41 @@
+msgid ""
+msgstr "Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "RD450X Console"
+msgstr "RD450X 主控台"
+
+msgid "Lenovo RD450X BMC console profiles."
+msgstr "Lenovo RD450X BMC 主控台設定檔。"
+
+msgid "Servers"
+msgstr "伺服器"
+
+msgid "Name"
+msgstr "名稱"
+
+msgid "Enabled"
+msgstr "啟用"
+
+msgid "BMC host"
+msgstr "BMC 主機"
+
+msgid "User"
+msgstr "使用者"
+
+msgid "Password"
+msgstr "密碼"
+
+msgid "KVM port"
+msgstr "KVM 連接埠"
+
+msgid "Console port (HTTPS)"
+msgstr "主控台連接埠（HTTPS）"
+
+msgid "Console"
+msgstr "主控台"
+
+msgid "Launch"
+msgstr "啟動"
+
+msgid "Assign a distinct console port to each enabled profile."
+msgstr "請為每個啟用的設定檔指派不同的主控台連接埠。"

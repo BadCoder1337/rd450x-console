@@ -48,12 +48,12 @@ var assetFiles embed.FS
 //go:embed assets/video-import.html
 var videoImport string
 
-// BrowserDecoderBuilt reports whether the release's generated WASM assets
-// were available at build time.
+// BrowserDecoderBuilt reports whether the browser-side ASPEED decoder (a pure
+// JS module) is embedded. It is committed under assets/js, so this is true for
+// any normal build; the check guards against an accidental embed regression.
 func BrowserDecoderBuilt() bool {
-	_, wasmErr := fs.Stat(assetFiles, "assets/wasm/decoder.wasm")
-	_, runtimeErr := fs.Stat(assetFiles, "assets/wasm/wasm_exec.js")
-	return wasmErr == nil && runtimeErr == nil
+	_, err := fs.Stat(assetFiles, "assets/js/aspeed.js")
+	return err == nil
 }
 
 // injectSnippet is spliced in just before </body> of noVNC's vnc.html. It pulls

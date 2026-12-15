@@ -27,9 +27,11 @@ function action_launch()
 	local util = require "luci.util"
 	local sid = require("luci.dispatcher").context.authsession
 
-	if http.getenv("HTTPS") ~= "on" or not sid then
+	-- The console itself is always served over HTTPS by rd450x-bridge (which
+	-- reuses uhttpd's certificate or a self-signed stub), so LuCI may be reached
+	-- over plain HTTP here — the launch still hands off to an HTTPS endpoint.
+	if not sid then
 		http.status(403, "Forbidden")
-		http.write("Log into LuCI over HTTPS to launch the console.")
 		return
 	end
 
@@ -68,25 +70,18 @@ function action_launch()
 	end)
 	if duplicate then
 		http.status(409, "Conflict")
-		http.write("Assign a distinct console port to each enabled profile.")
+		http.write(_("Assign a distinct console port to each enabled profile."))
 		return
 	end
 
-	-- The temporary rpcd session is a one-time ticket. Its ID goes in the URL;
-	-- the parent LuCI session ID stays on the router.
-	local ticket = util.ubus("session", "create", { timeout = 30 })
-	ticket = ticket and ticket.ubus_rpc_session
-	if not ticket then
-		http.status(503, "Service Unavailable")
-		return
-	end
+	-- A signed, one-time launch ticket goes in the URL. The bridge redeems it
+	-- once and drops an HttpOnly session cookie that the WebSocket upgrade
+	-- checks, so the console port is not open to anyone who can reach it.
+	local auth = require "rd450x.auth"
+	local secret = auth.secret()
 	local console_port = tostring(port)
-	local _, err = util.ubus("session", "set", {
-		ubus_rpc_session = ticket,
-		values = { rd450x_launch = { parent = sid, port = console_port } }
-	})
-	if err then
-		util.ubus("session", "destroy", { ubus_rpc_session = ticket })
+	local ticket = secret and auth.sign(secret, port)
+	if not ticket then
 		http.status(503, "Service Unavailable")
 		return
 	end

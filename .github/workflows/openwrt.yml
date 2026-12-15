@@ -1,0 +1,76 @@
+name: OpenWrt
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'router/**'
+      - 'openwrt/**'
+      - 'internal/webui/**'
+  pull_request:
+    paths:
+      - 'router/**'
+      - 'openwrt/**'
+      - 'internal/webui/**'
+  workflow_dispatch:
+    inputs:
+      sdk_image:
+        description: 'OpenWrt SDK image (must match the target firmware, e.g. Routerich 25.12)'
+        required: false
+        default: 'ghcr.io/openwrt/sdk:main-aarch64_cortex-a53'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build .apk
+    runs-on: ubuntu-latest
+    container:
+      image: ${{ github.event.inputs.sdk_image || 'ghcr.io/openwrt/sdk:main-aarch64_cortex-a53' }}
+      options: --user root
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive # noVNC frontend (served as static files)
+
+      - name: Install Node (for JS minification)
+        run: apk add --no-cache nodejs npm || true
+
+      - name: Prepare static assets (slim noVNC + JS decoder)
+        run: |
+          WWW=router/rd450x-bridge/www
+          scripts/slim_novnc.sh "$WWW"          # ~720K with terser, ~1.1M without
+          mkdir -p "$WWW/rd450x"
+          # our toolbar + JS decoder, mirrored to /rd450x/ (matches the Go webui)
+          cp -r internal/webui/assets/. "$WWW/rd450x/"
+          # the Lua bridge dropped virtual media — strip its toolbar entry
+          sed -i '/import \* as vmedia from ".\/vmedia.js";/d; /vmedia\.build(container, before);/d' "$WWW/rd450x/js/main.js"
+          # noVNC locale JSONs → per-language rd450x-bridge-i18n-<lang> packages
+          rm -rf router/rd450x-bridge/locale
+          mv "$WWW-locale" router/rd450x-bridge/locale
+          # LuCI translations → rd450x-bridge-i18n-<lang> packages (rd450x.<lang>.lmo)
+          node scripts/luci_i18n.mjs --lmo-out router/rd450x-bridge/luci-lmo
+
+      - name: Stage packages into the SDK
+        run: |
+          # The SDK is checked out at /; package dirs live under ./package.
+          mkdir -p package/rd450x-bridge
+          cp -r router/rd450x-bridge/. package/rd450x-bridge/
+          cp -r openwrt/luci-app-rd450x package/luci-app-rd450x
+
+      - name: Build packages
+        run: |
+          make package/rd450x-bridge/compile package/luci-app-rd450x/compile -j"$(nproc)"
+
+      - name: Collect artifacts
+        run: |
+          find bin -name '*.apk' -o -name '*.ipk' | sort
+
+      - name: Upload .apk
+        uses: actions/upload-artifact@v7
+        with:
+          name: openwrt-packages
+          path: bin/**/*.apk
+          retention-days: 14
